@@ -308,6 +308,14 @@ BEGIN SELECT RAISE(ABORT, 'audit_log es inmutable: no se permite eliminar regist
 `;
 db.exec(TRIGGERS_SQL);
 
+// Escrituras simultáneas en la bitácora (14-12-2026): índice único sobre prev_hash para los registros
+// nuevos, así dos eventos no pueden encadenarse al mismo anterior. Es parcial (desde el último registro
+// actual) porque los registros viejos ya bifurcados no se pueden tocar: la bitácora es inmutable.
+if (!db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='audit_prev_unique'").get()) {
+  const maxId = Number(db.prepare('SELECT COALESCE(MAX(id),0) m FROM audit_log').get().m) || 0;
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS audit_prev_unique ON audit_log(prev_hash) WHERE id > ${maxId}`);
+}
+
 // Rebranding «IA» → «Auditor Inteligente» (18-11-2026): corrige las notificaciones ya guardadas.
 // Idempotente: después de la primera vez ya no hay filas que coincidan. La bitácora (audit_log) no se toca.
 db.exec(`
@@ -335,5 +343,6 @@ export function resetData() {
   for (const t of ['audit_log','ap_review_times','ap_test_runs','notifications','anomalies','approval_requests','supplier_invoices','quotes','invoice_items','invoices','work_order_parts','work_orders','stock_movements','products','customers','ap_invoices','ap_inbox','ap_vendors','ap_employees','ap_reports','ap_import_stage','ap_upload_chunks','ap_risk_weights','ap_settings','role_permissions','users','suppliers'])
     db.exec(`DELETE FROM ${t}`);
   db.exec("DELETE FROM sqlite_sequence; PRAGMA foreign_keys = ON;");
+  db.exec('DROP INDEX IF EXISTS audit_prev_unique; CREATE UNIQUE INDEX audit_prev_unique ON audit_log(prev_hash) WHERE id > 0;');
   db.exec(TRIGGERS_SQL);
 }

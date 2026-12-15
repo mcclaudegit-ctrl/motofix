@@ -202,7 +202,11 @@ function runProcessCases() {
     () => { const r = pre(high, 11, 'Revisada contra orden de compra 418'); return { ok: r === null, obtained: r ? `bloqueado: ${r.message}` : 'permitido', evidence: r ? r.code : 'approvalPrecheck → sin bloqueo' }; },
     'Se llama a approvalPrecheck con una justificación de más de 10 caracteres.');
   add('K-09', 'normal', 'C-21', 'La bitácora real está íntegra', 'Toda la bitácora de la base de datos', 'íntegra',
-    () => { const r = verifyChain(); return { ok: r.ok, obtained: r.ok ? `íntegra (${r.count} registros)` : `ALTERADA en el registro #${r.brokenAt}`, evidence: r.ok ? `Último hash: ${r.lastHash}` : `Primer registro alterado: #${r.brokenAt}` }; },
+    () => {
+      const r = verifyChain();
+      const forks = r.forks?.length ? ` · ${r.forks.length} bifurcación(es) por escritura simultánea con contenido intacto (registros ${r.forks.slice(0, 5).map((x) => `#${x}`).join(', ')}${r.forks.length > 5 ? '…' : ''})` : '';
+      return { ok: r.ok, obtained: r.ok ? `íntegra (${r.count} registros)${forks}` : `ALTERADA en el registro #${r.brokenAt} (${r.reason})`, evidence: r.ok ? `Último hash: ${r.lastHash}${forks}` : `Primer registro alterado: #${r.brokenAt} · ${r.reason}` };
+    },
     'Se recalcula el hash SHA-256 de cada registro y se compara con el guardado y con el del registro anterior (verifyChain).');
   add('K-10', 'irregular', 'C-21', 'Alteración simulada de un registro', 'Copia en memoria de los últimos 50 registros; se cambia el detalle de uno', 'alteración detectada en ese registro',
     () => {

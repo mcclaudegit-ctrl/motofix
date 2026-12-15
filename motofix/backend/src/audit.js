@@ -11,7 +11,19 @@ const hashOf = (r) => crypto.createHash('sha256').update(fieldsOf(r)).digest('he
  * y la BD rechaza UPDATE/DELETE mediante triggers: la bitácora es append-only y verificable.
  * Como node:sqlite es síncrono, leer el último hash e insertar es atómico dentro del event loop.
  */
-export function logEvent({ user = null, action, entity = null, entityId = null, detail = null, ip = null, device = null, ts = null, userName = null, role = null }) {
+export function logEvent(evt) {
+  // En Vercel varias instancias pueden escribir a la vez: dos eventos simultáneos leerían el mismo
+  // «último hash» y la cadena se bifurcaría. El índice único sobre prev_hash (ver db.js) rechaza al
+  // segundo, que vuelve a leer el último hash y reintenta.
+  for (let attempt = 0; ; attempt++) {
+    try { return insertEvent(evt); } catch (e) {
+      if (attempt < 6 && /UNIQUE|constraint/i.test(String(e?.message))) continue;
+      throw e;
+    }
+  }
+}
+
+function insertEvent({ user = null, action, entity = null, entityId = null, detail = null, ip = null, device = null, ts = null, userName = null, role = null }) {
   const last = get('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1');
   const row = {
     prev_hash: last?.hash || GENESIS,
@@ -36,14 +48,29 @@ export function verifyChain() {
   return verifyRows(all('SELECT * FROM audit_log ORDER BY id ASC'));
 }
 
-/** Verifica una secuencia de registros (en orden). Si no empieza en el primero, toma su prev_hash como punto de partida. */
+/**
+ * Verifica una secuencia de registros (en orden). Si no empieza en el primero, toma su prev_hash como punto de partida.
+ * - Contenido alterado (el hash recalculado no coincide) → ALTERADA.
+ * - Registro eliminado (el siguiente apunta a un hash que ya no existe) → ALTERADA.
+ * - Bifurcación por escritura simultánea (el registro apunta, con contenido intacto, a uno de los
+ *   registros inmediatamente anteriores) → íntegra, pero se informa en `forks`. Ocurría antes de
+ *   que la escritura se protegiera con un índice único.
+ */
+const FORK_WINDOW = 8;
 export function verifyRows(rows, start = rows[0]?.id === 1 || !rows.length ? GENESIS : rows[0].prev_hash) {
   let prev = start;
+  const recent = [start];
+  const forks = [];
   for (const r of rows) {
-    if (r.prev_hash !== prev || hashOf(r) !== r.hash) return { ok: false, count: rows.length, brokenAt: r.id };
+    if (hashOf(r) !== r.hash) return { ok: false, count: rows.length, brokenAt: r.id, reason: 'contenido alterado', forks };
+    if (r.prev_hash !== prev) {
+      if (!recent.includes(r.prev_hash)) return { ok: false, count: rows.length, brokenAt: r.id, reason: 'falta el registro anterior (eliminado o reemplazado)', forks };
+      forks.push(r.id);
+    }
     prev = r.hash;
+    recent.push(r.hash); if (recent.length > FORK_WINDOW) recent.shift();
   }
-  return { ok: true, count: rows.length, lastHash: prev };
+  return { ok: true, count: rows.length, lastHash: prev, forks };
 }
 
 export const ctxLog = (ctx, action, entity, entityId, detail) =>

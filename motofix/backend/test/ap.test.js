@@ -346,3 +346,19 @@ test('tiempos de revisión: solo se guardan decisiones propias y se comparan man
   assert.equal(s.body.manual.n, 1);
   assert.equal(s.body.manual.median_s, 45);
 });
+
+test('bitácora: escrituras simultáneas no bifurcan la cadena y una bifurcación vieja no se confunde con alteración', async () => {
+  const { verifyRows } = await import('../src/audit.js');
+  const db = new DatabaseSync(process.env.DB_PATH);
+  const rows = db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 6').all().map((r) => ({ ...r })).reverse();
+  db.close();
+  assert.equal(verifyRows(rows).ok, true);
+  // El índice único impide que dos registros nuevos apunten al mismo anterior.
+  const db2 = new DatabaseSync(process.env.DB_PATH);
+  const last = db2.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 1').get();
+  assert.throws(() => db2.prepare(`INSERT INTO audit_log (ts,user_name,role,action,prev_hash,hash) VALUES ('x','x','x','x',?, 'h')`).run(last.prev_hash), /UNIQUE/);
+  db2.close();
+  // Contenido alterado sí se detecta.
+  const tampered = rows.map((r, i) => (i === 3 ? { ...r, detail: 'cambiado' } : r));
+  assert.equal(verifyRows(tampered).brokenAt, rows[3].id);
+});
