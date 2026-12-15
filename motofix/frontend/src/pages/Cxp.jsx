@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { LuCheck, LuX, LuPencil, LuUpload, LuPlay, LuDownload, LuRefreshCw, LuPlus, LuTriangleAlert, LuShieldCheck } from 'react-icons/lu';
+import { useEffect, useRef, useState } from 'react';
+import { LuCheck, LuX, LuPencil, LuUpload, LuPlay, LuDownload, LuRefreshCw, LuPlus, LuTriangleAlert, LuShieldCheck, LuTimer } from 'react-icons/lu';
 import { get, post, put, patch, download, getToken } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import { Link, useRouter } from '../lib/router.jsx';
@@ -263,21 +263,69 @@ export function CxpNew() {
 }
 
 // ---------- Detalle ----------
+// Modo de revisión para medir tiempos: «manual» oculta las ayudas del Auditor Inteligente.
+const MODE_KEY = 'motofix.reviewMode';
+const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'manual' ? 'manual' : 'asistida'; } catch { return 'asistida'; } };
+
+const dec = (x) => Number(x).toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function MlCard({ ml }) {
+  if (!ml) return <Card title="Modelo de IA (Isolation Forest)"><p className="muted" style={{ margin: 0, fontSize: 13 }}>El modelo todavía no tiene suficientes facturas para entrenarse (mínimo 30).</p></Card>;
+  const pctOf = (x) => `${Math.min(100, Math.max(0, x * 100))}%`;
+  return (
+    <Card title="Modelo de IA (Isolation Forest)" actions={<Link to="/cxp/modelo-ia" className="btn sm ghost">Cómo funciona</Link>}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 13 }}>
+        <span>Puntaje de anomalía <b className="num" style={{ fontSize: 18 }}>{dec(ml.score)}</b></span>
+        <Badge tone={ml.anomalous ? 'danger' : 'ok'}>{ml.anomalous ? 'Patrón anómalo' : 'Patrón habitual'}</Badge>
+      </div>
+      <div className="ml-meter" title={`Umbral ${dec(ml.threshold)}`}><i style={{ width: pctOf(ml.score), background: ml.anomalous ? 'var(--danger)' : 'var(--ok)' }} /><b style={{ left: pctOf(ml.threshold) }} /></div>
+      <small className="muted">0 = habitual · 1 = muy anómala · umbral {dec(ml.threshold)}</small>
+      <div style={{ fontSize: 13, marginTop: 10 }}><b>Variables que más pesaron</b>
+        <ul className="plain" style={{ marginTop: 4 }}>{ml.factors.map((f) => <li key={f.key}>{f.text} <span className="muted">({Math.round(f.share * 100)} %)</span></li>)}</ul></div>
+    </Card>
+  );
+}
+
 export function CxpDetail({ params }) {
   const id = Number(params.id); const toast = useToast(); const { can } = useAuth();
   const { data, loading, reload } = useLoad(() => get(`/api/ap/invoices/${id}`), [id], { poll: 20000 });
   const [dlg, setDlg] = useState(null);
+  const [mode, setModeState] = useState(readMode);
+  const started = useRef(Date.now());
+  const [, tick] = useState(0);
+  useEffect(() => { started.current = Date.now(); }, [id, mode]);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
+  const setMode = (m) => { setModeState(m); try { localStorage.setItem(MODE_KEY, m); } catch { /* sin almacenamiento */ } };
   if (loading && !data) return <Spinner />;
   if (!data) return <Empty>Factura no encontrada.</Empty>;
   const open = data.status === 'en_revision' || data.status === 'aprobada_parcial';
   const needPerm = data.approval_perm_needed;
   const canApprove = open && needPerm && can(needPerm) && !data.needs_human_review;
-  const act = async (fn, msg) => { try { await fn(); toast(msg, 'ok'); setDlg(null); reload(); } catch (e) { toast(e.message, 'err'); } };
+  const assisted = mode === 'asistida';
+  const elapsed = Math.floor((Date.now() - started.current) / 1000);
+  const act = async (fn, msg, decision) => {
+    const ms = Date.now() - started.current;
+    try {
+      await fn(); toast(msg, 'ok'); setDlg(null);
+      // Tiempo de revisión (manual o asistida); si no aplica, el servidor lo descarta.
+      if (decision) post(`/api/ap/invoices/${id}/review-time`, { mode, ms, decision }, { quiet: true }).catch(() => {});
+      started.current = Date.now(); reload();
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
   return (
     <>
       <Head title={`Factura ${data.invoice_number || 'sin número'}`} text={`${data.vendor_name || 'Proveedor sin nombre'} · ${fmtDate(data.issue_date)} · origen ${SOURCES[data.source] || data.source}`}
-        actions={<><CxpStatus status={data.status} /><RiskBadge level={data.risk_level} score={data.risk_score} /></>} />
+        actions={<><CxpStatus status={data.status} />{assisted && <RiskBadge level={data.risk_level} score={data.risk_score} />}</>} />
+      {open && (
+        <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14, fontSize: 13 }}>
+          <span className="muted">Modo de revisión</span>
+          <div className="mode-switch" role="group" aria-label="Modo de revisión">
+            <button className={assisted ? 'on' : ''} onClick={() => setMode('asistida')}>Asistida</button>
+            <button className={!assisted ? 'on' : ''} onClick={() => setMode('manual')}>Manual</button>
+          </div>
+          <span className="timer"><LuTimer style={{ verticalAlign: '-2px' }} /> {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</span>
+          <span className="muted">{assisted ? 'Con puntaje, hallazgos y modelo de IA a la vista.' : 'Sin ayudas: revisa los datos por tu cuenta. El tiempo se compara en el banco de pruebas.'}</span>
+        </div>)}
       {data.needs_human_review ? (
         <div className="error-box" style={{ marginBottom: 14, display: 'flex', gap: 10, alignItems: 'center' }}>
           <LuTriangleAlert /><span>Requiere revisión humana: corrige o confirma los datos antes de aprobar.</span>
@@ -297,11 +345,16 @@ export function CxpDetail({ params }) {
             </div>
           </Card>
 
-          <Card title={`Hallazgos (${data.findings.length})`} flush>
-            {data.findings.length === 0 ? <Empty><LuShieldCheck /> Sin hallazgos: la factura cumple todas las pruebas.</Empty> : (
-              <div className="table-wrap"><table><thead><tr><th>Prueba</th><th>Detalle</th><th>Peso</th></tr></thead>
-                <tbody>{data.findings.map((f) => <tr key={f.rule}><td><b style={{ fontSize: 13 }}>{f.label}</b><br /><small className="muted mono">{f.rule}</small></td><td style={{ fontSize: 13 }}>{f.detail}</td><td className="num">+{f.weight}</td></tr>)}</tbody></table></div>)}
-          </Card>
+          {assisted ? (
+            <Card title={`Hallazgos (${data.findings.length})`} flush>
+              {data.findings.length === 0 ? <Empty><LuShieldCheck /> Sin hallazgos: la factura cumple todas las pruebas.</Empty> : (
+                <div className="table-wrap"><table><thead><tr><th>Prueba</th><th>Detalle</th><th>Peso</th></tr></thead>
+                  <tbody>{data.findings.map((f) => <tr key={f.rule}><td><b style={{ fontSize: 13 }}>{f.label}</b><br /><small className="muted mono">{f.rule}</small> <Badge tone={f.rule === 'ML_ANOMALIA' ? 'dark' : 'brand'}>{f.rule === 'ML_ANOMALIA' ? 'Modelo' : 'Regla'}</Badge></td><td style={{ fontSize: 13 }}>{f.detail}</td><td className="num">+{f.weight}</td></tr>)}</tbody></table></div>)}
+              <small className="muted" style={{ display: 'block', padding: '10px 16px' }}>Puntaje = suma de los pesos (tope 100). <Link to="/cxp/controles">Ver catálogo de controles</Link>.</small>
+            </Card>
+          ) : (
+            <Card title="Revisión manual"><p style={{ margin: 0, fontSize: 13 }}>Los hallazgos, el puntaje de riesgo y el modelo de IA están ocultos. Compara los datos con el maestro de proveedores, el historial y la orden de compra, y decide.</p></Card>
+          )}
 
           <Card title="Bitácora de limpieza" flush>
             {data.cleaning_log.length === 0 ? <Empty>No se hicieron cambios a los datos recibidos.</Empty> : (
@@ -311,6 +364,7 @@ export function CxpDetail({ params }) {
         </div>
 
         <div style={{ display: 'grid', gap: 18 }}>
+          {assisted && <MlCard ml={data.ml} />}
           <Card title="Aprobación">
             <p style={{ fontSize: 13, marginTop: 0 }}>
               Límite de segundo nivel: {crc(data.settings.limite_aprobacion)}. Esta factura requiere <b>{data.required_approvals}</b> aprobación(es).
@@ -325,7 +379,7 @@ export function CxpDetail({ params }) {
                 ) : <Button locked>Aprobar</Button>}
                 {needPerm && can(needPerm) && <Button variant="danger" icon={LuX} onClick={() => setDlg({ kind: 'reject', note: '' })}>Rechazar</Button>}
               </div>)}
-            {open && data.risk_level === 'alto' && <small className="muted" style={{ display: 'block', marginTop: 8 }}>Riesgo alto: la aprobación exige justificación escrita.</small>}
+            {open && data.risk_level === 'alto' && assisted && <small className="muted" style={{ display: 'block', marginTop: 8 }}>Riesgo alto: la aprobación exige justificación escrita.</small>}
           </Card>
           <Card title="Movimientos" flush>
             {data.audit.length === 0 ? <Empty>Sin movimientos.</Empty> : (
@@ -337,14 +391,14 @@ export function CxpDetail({ params }) {
       {dlg?.kind === 'approve' && (
         <Modal title={`Aprobar ${data.invoice_number || 'factura'} · nivel ${data.approvers.length + 1}`} onClose={() => setDlg(null)}
           footer={<><Button onClick={() => setDlg(null)}>Cancelar</Button><Button variant="primary" disabled={data.risk_level === 'alto' && dlg.note.trim().length < 10}
-            onClick={() => act(() => post(`/api/ap/invoices/${id}/approve`, { note: dlg.note }), 'Factura aprobada')}>Confirmar aprobación</Button></>}>
+            onClick={() => act(() => post(`/api/ap/invoices/${id}/approve`, { note: dlg.note }), 'Factura aprobada', 'aprobada')}>Confirmar aprobación</Button></>}>
           <p className="muted">Monto {crc(data.total_crc)}. {data.risk_level === 'alto' ? 'Por riesgo alto, escribe la justificación (mínimo 10 caracteres).' : 'La nota es opcional.'}</p>
           <Field label={data.risk_level === 'alto' ? 'Justificación *' : 'Nota'}><textarea rows={3} value={dlg.note} onChange={(e) => setDlg({ ...dlg, note: e.target.value })} /></Field>
         </Modal>)}
       {dlg?.kind === 'reject' && (
         <Modal title="Rechazar factura" onClose={() => setDlg(null)}
           footer={<><Button onClick={() => setDlg(null)}>Cancelar</Button><Button variant="danger" disabled={dlg.note.trim().length < 5}
-            onClick={() => act(() => post(`/api/ap/invoices/${id}/reject`, { reason: dlg.note }), 'Factura rechazada')}>Rechazar</Button></>}>
+            onClick={() => act(() => post(`/api/ap/invoices/${id}/reject`, { reason: dlg.note }), 'Factura rechazada', 'rechazada')}>Rechazar</Button></>}>
           <Field label="Motivo *"><textarea rows={3} value={dlg.note} onChange={(e) => setDlg({ ...dlg, note: e.target.value })} /></Field>
         </Modal>)}
       {dlg?.kind === 'edit' && (
@@ -580,6 +634,7 @@ export function CxpSettings() {
               <Field label="Tipo de cambio (CRC por USD)"><input disabled={locked} value={cur.tipo_cambio_usd} onChange={(e) => setS({ ...cur, tipo_cambio_usd: e.target.value })} /></Field>
               <Field label="Umbral riesgo medio (puntaje)"><input disabled={locked} value={cur.umbral_medio} onChange={(e) => setS({ ...cur, umbral_medio: e.target.value })} /></Field>
               <Field label="Umbral riesgo alto (puntaje)"><input disabled={locked} value={cur.umbral_alto} onChange={(e) => setS({ ...cur, umbral_alto: e.target.value })} /></Field>
+              <Field label="Umbral del modelo de IA (%)" hint="Puntaje del Isolation Forest desde el cual la factura se marca como anómala (60 = 0,60)"><input disabled={locked} value={cur.umbral_modelo} onChange={(e) => setS({ ...cur, umbral_modelo: e.target.value })} /></Field>
             </div>
             {locked && <small className="muted">Solo el gerente o el administrador pueden cambiar la configuración.</small>}
           </Card>

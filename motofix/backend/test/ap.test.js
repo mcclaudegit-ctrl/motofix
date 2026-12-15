@@ -272,3 +272,77 @@ test('facturas demo: cada plantilla obtiene el riesgo esperado al registrarla (d
   }
   assert.deepEqual(misses, []);
 });
+
+test('catálogo: 15 reglas, 1 modelo de IA y 6 controles de proceso con parámetros vigentes', async () => {
+  const r = await call('GET', '/api/ap/controls', tokens.auditor);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.counts, { reglas: 15, modelo: 1, proceso: 6, total: 22 });
+  assert.equal(r.body.controls.filter((c) => c.type === 'Regla').length, 15);
+  const ml = r.body.controls.find((c) => c.code === 'C-16');
+  assert.equal(ml.type, 'Modelo');
+  assert.match(ml.parameters, /0\.60/);
+});
+
+test('modelo de IA: Isolation Forest entrenado, con variables y distribución de puntajes', async () => {
+  const r = await call('GET', '/api/ap/model', tokens.auditor);
+  assert.equal(r.status, 200);
+  const m = r.body.model;
+  assert.equal(m.trained, true);
+  assert.ok(m.trainingSize >= 30);
+  assert.equal(m.features.length, 5);
+  assert.equal(m.distribution.reduce((s, b) => s + b.count, 0), m.trainingSize);
+  assert.equal((await call('POST', '/api/ap/model/retrain', tokens.auditor)).status, 403, 'el auditor no reentrena');
+  assert.equal((await call('POST', '/api/ap/model/retrain', tokens.gerente)).status, 200);
+});
+
+test('modelo de IA: mismo dato, mismo puntaje (semilla fija) y detecta montos extremos', async () => {
+  const { IsolationForest, rng } = await import('../src/ml/isolation-forest.js');
+  const r = rng(1); const g = () => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
+  const X = Array.from({ length: 300 }, () => [g(), g()]); // nube normal estándar
+  const a = new IsolationForest({ seed: 7 }).fit(X); const b = new IsolationForest({ seed: 7 }).fit(X);
+  assert.equal(a.score([4, 4]), b.score([4, 4]));
+  assert.ok(a.score([4, 4]) > 0.6, 'un punto lejano es anómalo');
+  assert.ok(a.score([0, 0]) < 0.5, 'un punto del centro es normal');
+});
+
+test('banco de pruebas: matriz con normales e irregulares, métricas y exportación a Excel', async () => {
+  const r = await call('POST', '/api/ap/testbench/run', tokens.auditor);
+  assert.equal(r.status, 200);
+  const run = r.body.run;
+  assert.equal(run.intact, true);
+  assert.ok(run.summary.cases >= 40);
+  assert.ok(run.summary.risk.normals >= 10, 'incluye escenarios normales');
+  assert.equal(run.summary.controls_covered, 22, 'cubre los 22 controles');
+  assert.ok(run.summary.risk.recall >= 0.9 && run.summary.risk.precision >= 0.85);
+  assert.equal(run.summary.process.passed, run.summary.process.cases, 'todos los controles de proceso se cumplen');
+  for (const id of ['K-01', 'K-10', 'P-02', 'P-16']) assert.ok(run.results.find((c) => c.id === id).pass, `${id} aprobado`);
+  assert.ok(run.summary.ml.isolationForest.f1 > run.summary.ml.zRule.f1, 'el modelo supera a la regla z simple');
+  const x = await fetch(`${base}/api/ap/testbench/${run.id}/xlsx`, { headers: { Authorization: `Bearer ${tokens.auditor}` } });
+  assert.equal(x.status, 200);
+  assert.equal(Buffer.from(await x.arrayBuffer()).subarray(0, 2).toString(), 'PK');
+});
+
+test('autoaprobación bloqueada queda registrada en la bitácora (no se pierde con el rollback)', async () => {
+  const created = await call('POST', '/api/ap/invoices', tokens.contador, manual({ invoice_number: `SEG-${Date.now()}` }));
+  const id = created.body.invoice.id;
+  const blocked = await call('POST', `/api/ap/invoices/${id}/approve`, tokens.contador, { note: '' });
+  assert.equal(blocked.status, 403);
+  const db = new DatabaseSync(process.env.DB_PATH);
+  const row = db.prepare("SELECT * FROM audit_log WHERE action='SEGREGACION_BLOQUEADA' AND entity_id=?").get(String(id));
+  db.close();
+  assert.ok(row, 'el intento quedó en la bitácora');
+});
+
+test('tiempos de revisión: solo se guardan decisiones propias y se comparan manual vs asistida', async () => {
+  const created = await call('POST', '/api/ap/invoices', tokens.contador, manual({ invoice_number: `TM-${Date.now()}` }));
+  const id = created.body.invoice.id;
+  assert.equal((await call('POST', `/api/ap/invoices/${id}/review-time`, tokens.gerente, { mode: 'manual', ms: 45000, decision: 'aprobada' })).status, 409, 'sin haber decidido');
+  const ok = await call('POST', `/api/ap/invoices/${id}/approve`, tokens.gerente, { note: 'Revisada contra la orden de compra' });
+  assert.equal(ok.status, 200);
+  assert.equal((await call('POST', `/api/ap/invoices/${id}/review-time`, tokens.gerente, { mode: 'manual', ms: 45000, decision: 'aprobada' })).status, 200);
+  assert.equal((await call('POST', `/api/ap/invoices/${id}/review-time`, tokens.gerente, { mode: 'manual', ms: 10, decision: 'aprobada' })).status, 422);
+  const s = await call('GET', '/api/ap/review-times', tokens.auditor);
+  assert.equal(s.status, 200);
+  assert.equal(s.body.manual.n, 1);
+  assert.equal(s.body.manual.median_s, 45);
+});

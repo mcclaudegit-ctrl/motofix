@@ -52,7 +52,7 @@ export const DEMO_TEMPLATES = {
     { title: 'Cédula mal digitada', why: 'La cédula tiene dígitos de menos y no coincide con el maestro', day: -18, prefix: 'FE', raw: { ...reg('frenos', 99000, 'Compras de inventario', 'Cables de freno y embrague'), tax_id: '3-101-90551' } },
     { title: 'Persona física sin registrar', why: 'El proveedor no está en el maestro de proveedores', day: -4, prefix: 'FE', raw: { vendor_name: 'Carlos Ugalde Rojas', tax_id: '205430987', bank_account: 'CR05015202001026285577', total: 55000, category: 'Pagos a proveedores', description: 'Pintura de tanque y guardabarros', currency: 'CRC' } },
     { title: 'Monto atípico en lubricantes', why: 'El monto es muy superior al historial del proveedor', day: -12, prefix: 'FE', raw: reg('lubricantes', 265000, 'Compras de inventario', 'Aceite y aditivos (pedido grande)') },
-    { title: 'Domingo y monto atípico', why: 'Emitida en domingo y con un monto muy superior al habitual', day: -15, sunday: true, prefix: 'FE', raw: reg('telecom', 150000, 'Gastos operativos', 'Instalación de red y telefonía') },
+    { title: 'Cuenta bancaria cambiada (eléctricos)', why: 'La cuenta bancaria no coincide con la del maestro de proveedores', day: -15, prefix: 'FE', raw: reg('electricos', 255000, 'Gastos operativos', 'Cableado del área de pintura', { bank_account: OTRA_CUENTA }) },
   ],
   alto: [
     { title: 'Proveedor que es empleado', why: 'El proveedor coincide con un empleado del taller (conflicto de interés)', day: -7, prefix: 'FE', raw: reg('picado', 95000, 'Pagos a proveedores', 'Servicio de pintura') },

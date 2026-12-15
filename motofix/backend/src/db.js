@@ -288,6 +288,15 @@ CREATE TABLE IF NOT EXISTS ap_import_stage (token TEXT PRIMARY KEY, meta TEXT NO
 CREATE TABLE IF NOT EXISTS ap_upload_chunks (
   upload_id TEXT NOT NULL, part INTEGER NOT NULL, total INTEGER NOT NULL, user_id INTEGER NOT NULL,
   content BLOB NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (upload_id, part));
+-- Banco de pruebas: cada ejecución guarda su resumen, la matriz de resultados y un hash SHA-256 de ambos.
+CREATE TABLE IF NOT EXISTS ap_test_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, user_id INTEGER, user_name TEXT,
+  summary TEXT NOT NULL, results TEXT NOT NULL, hash TEXT NOT NULL);
+-- Tiempos de revisión: cuánto tarda una persona en decidir una factura, en modo manual o asistido.
+CREATE TABLE IF NOT EXISTS ap_review_times (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL REFERENCES ap_invoices(id), user_id INTEGER,
+  mode TEXT NOT NULL CHECK (mode IN ('manual','asistida')), ms INTEGER NOT NULL, decision TEXT NOT NULL CHECK (decision IN ('aprobada','rechazada')),
+  risk_level TEXT, created_at TEXT NOT NULL);
 `;
 db.exec(AP_SCHEMA);
 
@@ -323,7 +332,7 @@ CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT, updated_a
 /** Borra TODOS los datos (solo para re-sembrar). Desactiva temporalmente los triggers de inmutabilidad. */
 export function resetData() {
   db.exec('DROP TRIGGER IF EXISTS audit_no_update; DROP TRIGGER IF EXISTS audit_no_delete; PRAGMA foreign_keys = OFF;');
-  for (const t of ['audit_log','notifications','anomalies','approval_requests','supplier_invoices','quotes','invoice_items','invoices','work_order_parts','work_orders','stock_movements','products','customers','ap_invoices','ap_inbox','ap_vendors','ap_employees','ap_reports','ap_import_stage','ap_upload_chunks','ap_risk_weights','ap_settings','role_permissions','users','suppliers'])
+  for (const t of ['audit_log','ap_review_times','ap_test_runs','notifications','anomalies','approval_requests','supplier_invoices','quotes','invoice_items','invoices','work_order_parts','work_orders','stock_movements','products','customers','ap_invoices','ap_inbox','ap_vendors','ap_employees','ap_reports','ap_import_stage','ap_upload_chunks','ap_risk_weights','ap_settings','role_permissions','users','suppliers'])
     db.exec(`DELETE FROM ${t}`);
   db.exec("DELETE FROM sqlite_sequence; PRAGMA foreign_keys = ON;");
   db.exec(TRIGGERS_SQL);

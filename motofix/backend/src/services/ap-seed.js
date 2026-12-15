@@ -2,7 +2,7 @@
 // que usa la API, y planta casos conocidos: duplicados, fraccionamiento, cuenta bancaria cambiada,
 // proveedor que es empleado, monto atípico, factura en domingo y proveedor no registrado.
 import { run, get } from '../db.js';
-import { ingest, approveInvoice, rejectInvoice, ensureApDefaults } from './ap.js';
+import { ingest, approveInvoice, rejectInvoice, ensureApDefaults, rescoreAll } from './ap.js';
 import { simulateInbox } from './ap-inbox.js';
 import { localParts } from '../lib/time.js';
 
@@ -105,5 +105,7 @@ export async function seedAp(U, at) {
 
   // Bandeja de ejemplo (un correo por cada nivel de cumplimiento)
   for (const s of ['cumple', 'parcial', 'no_cumple']) await simulateInbox(s, U.contador, { ip: U.contador.ip, device: U.contador.device });
+  // Con todo el historial cargado se entrena el modelo de IA y se recalcula el riesgo de cada factura.
+  rescoreAll();
   return { vendors: VENDORS.length, invoices: get('SELECT COUNT(*) n FROM ap_invoices').n };
 }

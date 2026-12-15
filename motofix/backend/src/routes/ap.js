@@ -14,6 +14,11 @@ import { extractFromPdf, extractorInfo } from '../services/ai-extractor.js';
 import { cleanTaxId, cleanName } from '../services/ap-clean.js';
 import { logEvent } from '../audit.js';
 import { demoCatalog, demoTemplate } from '../services/ap-demo.js';
+import { controlCatalog, CONTROL_COUNTS } from '../services/ap-controls.js';
+import { modelSummary, getModel } from '../services/ap-ml.js';
+import { runTestBench, getRun, listRuns, runToXlsx, REF_DATE } from '../services/ap-testbench.js';
+import { recordReviewTime, reviewTimeStats } from '../services/ap-times.js';
+import { weightMap } from '../services/ap.js';
 
 // Permiso de aprobación según el nivel que corresponde a la factura.
 const approvalGuard = (ctx, inv) => {
@@ -163,6 +168,35 @@ export function apRoutes(r) {
     logEvent({ ...evt(ctx), action: 'CXP_REPORTE_DESCARGA', entity: 'reporte_cxp', entityId: Number(ctx.params.id), detail: f.filename });
     return new Raw(f.body, f.mime, { 'Content-Disposition': `attachment; filename="${f.filename}"` });
   });
+
+  // Auditoría continua: catálogo de controles, modelo de IA, banco de pruebas y tiempos de revisión
+  r.get('/api/ap/controls', auth, perm('ap.view'), () => ({ controls: controlCatalog(getSettings(), weightMap()), counts: CONTROL_COUNTS }));
+  r.get('/api/ap/model', auth, perm('ap.view'), () => {
+    const S = getSettings();
+    const top = all("SELECT id,invoice_number,vendor_name,total_crc,risk_level,findings FROM ap_invoices WHERE findings LIKE '%ML_ANOMALIA%' AND status != 'rechazada' ORDER BY id DESC LIMIT 15")
+      .map((i) => { const f = JSON.parse(i.findings).find((x) => x.rule === 'ML_ANOMALIA'); return { id: i.id, invoice_number: i.invoice_number, vendor_name: i.vendor_name, total_crc: i.total_crc, risk_level: i.risk_level, score: f?.score ?? null, factors: f?.factors || [] }; });
+    return { model: modelSummary(S.limite_aprobacion, S.umbral_modelo / 100), flagged: top };
+  });
+  r.post('/api/ap/model/retrain', auth, perm('ap.settings'), (ctx) => {
+    rescoreAll();
+    const S = getSettings();
+    const m = getModel(S.limite_aprobacion);
+    logEvent({ ...evt(ctx), action: 'CXP_MODELO_REENTRENADO', entity: 'modelo_ia', detail: m ? `Isolation Forest reentrenado con ${m.n} facturas; riesgo recalculado` : 'Sin datos suficientes para entrenar' });
+    return { model: modelSummary(S.limite_aprobacion, S.umbral_modelo / 100) };
+  });
+  r.get('/api/ap/testbench', auth, perm('ap.view'), () => {
+    const runs = listRuns();
+    return { runs, last: runs[0] ? getRun(runs[0].id) : null, ref_date: REF_DATE };
+  });
+  r.post('/api/ap/testbench/run', auth, perm('ap.view'), (ctx) => ({ run: runTestBench(ctx.user, { ip: ctx.ip, device: ctx.device }) }));
+  r.get('/api/ap/testbench/:id', auth, perm('ap.view'), (ctx) => ({ run: getRun(Number(ctx.params.id)) }));
+  r.get('/api/ap/testbench/:id/xlsx', auth, perm('ap.view'), (ctx) => {
+    const f = runToXlsx(Number(ctx.params.id));
+    logEvent({ ...evt(ctx), action: 'CXP_BANCO_PRUEBAS_DESCARGA', entity: 'banco_pruebas', entityId: Number(ctx.params.id), detail: f.filename });
+    return new Raw(f.body, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', { 'Content-Disposition': `attachment; filename="${f.filename}"` });
+  });
+  r.post('/api/ap/invoices/:id/review-time', auth, perm('ap.view'), (ctx) => recordReviewTime(Number(ctx.params.id), ctx.body || {}, ctx.user, { ip: ctx.ip, device: ctx.device }));
+  r.get('/api/ap/review-times', auth, perm('ap.view'), () => reviewTimeStats());
 
   // Configuración
   r.get('/api/ap/settings', auth, perm('ap.view'), () => ({

@@ -8,6 +8,7 @@ import { notify } from '../auth.js';
 import { robustZ } from '../anomaly.js';
 import { crc, localParts } from '../lib/time.js';
 import { cleanRecord, nameKey } from './ap-clean.js';
+import { getModel, scoreWithModel } from './ap-ml.js';
 
 // Reglas y pesos por defecto (editables desde Configuración; se guardan en ap_risk_weights).
 export const RULES = {
@@ -26,8 +27,10 @@ export const RULES = {
   PROV_CEDULA: { label: 'Cédula ausente o inválida', weight: 25 },
   PROV_CUENTA_CAMBIO: { label: 'Cuenta bancaria distinta a la del maestro', weight: 45 },
   PROV_EMPLEADO: { label: 'Proveedor coincide con un empleado (conflicto de interés)', weight: 60 },
+  ML_ANOMALIA: { label: 'Modelo de IA: patrón anómalo (Isolation Forest)', weight: 20 },
 };
-export const SETTINGS_DEFAULTS = { limite_aprobacion: 700000, tipo_cambio_usd: 510, umbral_medio: 25, umbral_alto: 50 };
+// umbral_modelo: puntaje del Isolation Forest (en %, 0–100) desde el cual la factura se considera anómala.
+export const SETTINGS_DEFAULTS = { limite_aprobacion: 700000, tipo_cambio_usd: 510, umbral_medio: 25, umbral_alto: 50, umbral_modelo: 60 };
 const OPEN = ["'en_revision'", "'aprobada_parcial'"];
 
 export const RULE_COUNT = Object.keys(RULES).length;
@@ -93,17 +96,21 @@ function similarity(a, b) {
   return inter / (A.size + B.size - inter);
 }
 
-/** Motor de hallazgos: evalúa una factura contra el resto del histórico y contra el maestro. */
-export function evaluateInvoice(inv, S = getSettings(), W = weightMap()) {
+/**
+ * Motor de hallazgos: evalúa una factura contra el resto del histórico y contra el maestro.
+ * `deps` permite evaluar con un contexto propio (historial, maestro, empleados, modelo y fecha de hoy)
+ * sin tocar la base: lo usa el banco de pruebas. Sin `deps`, todo se lee de la base.
+ */
+export function evaluateInvoice(inv, S = getSettings(), W = weightMap(), deps = {}) {
   const out = [];
-  const add = (rule, detail) => out.push({ rule, label: RULES[rule].label, weight: W[rule], detail });
+  const add = (rule, detail, extra = {}) => out.push({ rule, label: RULES[rule].label, weight: W[rule], detail, source: rule === 'ML_ANOMALIA' ? 'modelo' : 'regla', ...extra });
   const limit = S.limite_aprobacion;
 
   // Calidad: datos mínimos
   const critical = (inv.quality_issues ? JSON.parse(inv.quality_issues) : []).filter((q) => q.critical).map((q) => q.field);
   if (critical.length) add('CALIDAD_DATOS', `faltan datos mínimos: ${critical.join(', ')}`);
 
-  const others = (inv.vendor_name_key || inv.vendor_tax_id)
+  const others = deps.others ? deps.others : (inv.vendor_name_key || inv.vendor_tax_id)
     ? all(`SELECT * FROM ap_invoices WHERE id != ? AND status != 'rechazada' AND (vendor_name_key = ? OR (? IS NOT NULL AND vendor_tax_id = ?))`,
       inv.id, inv.vendor_name_key, inv.vendor_tax_id, inv.vendor_tax_id)
     : [];
@@ -138,13 +145,13 @@ export function evaluateInvoice(inv, S = getSettings(), W = weightMap()) {
     if (z > 2.5 && inv.total_crc >= 2.5 * med) add('PAT_ATIPICO', `${crc(inv.total_crc)} es muy superior al historial del proveedor (z=${z.toFixed(1)})`);
   }
   if (inv.issue_date) {
-    const today = localParts(new Date().toISOString()).date;
+    const today = deps.today || localParts(new Date().toISOString()).date;
     if (inv.issue_date > today) add('PAT_FECHA_FUTURA', `fecha ${inv.issue_date} posterior a hoy`);
     if (new Date(`${inv.issue_date}T12:00:00Z`).getUTCDay() === 0) add('PAT_FIN_SEMANA', `fecha ${inv.issue_date} es domingo`);
   }
 
   // Coincidencia con el maestro de proveedores
-  const vendor = inv.vendor_id ? get('SELECT * FROM ap_vendors WHERE id=?', inv.vendor_id) : null;
+  const vendor = deps.vendorOf ? deps.vendorOf(inv.vendor_id) : inv.vendor_id ? get('SELECT * FROM ap_vendors WHERE id=?', inv.vendor_id) : null;
   if (!vendor) add('PROV_NO_REGISTRADO', `«${inv.vendor_name}» no existe en el maestro${inv.vendor_tax_id ? ` (cédula ${inv.vendor_tax_id})` : ' y no trae cédula'}`);
   else {
     if (!inv.vendor_tax_id || inv.vendor_tax_id.length < 9 || inv.vendor_tax_id.length > 12) add('PROV_CEDULA', 'la cédula falta o no tiene un formato válido');
@@ -152,8 +159,17 @@ export function evaluateInvoice(inv, S = getSettings(), W = weightMap()) {
     if (sim < 0.5) add('PROV_NOMBRE', `la cédula corresponde a «${vendor.name}», pero el nombre facturado es «${inv.vendor_name}»`);
     if (inv.bank_account && vendor.bank_account && inv.bank_account !== vendor.bank_account) add('PROV_CUENTA_CAMBIO', 'la cuenta bancaria no coincide con la registrada en el maestro');
   }
-  const emp = get('SELECT * FROM ap_employees WHERE national_id = ? OR name_key = ?', inv.vendor_tax_id || '', inv.vendor_name_key || '');
+  const emp = deps.employeeOf ? deps.employeeOf(inv) : get('SELECT * FROM ap_employees WHERE national_id = ? OR name_key = ?', inv.vendor_tax_id || '', inv.vendor_name_key || '');
   if (emp) add('PROV_EMPLEADO', `coincide con el empleado ${emp.name} (cédula ${emp.national_id})`);
+
+  // Componente de IA: Isolation Forest entrenado con el historial (ver services/ap-ml.js)
+  const model = deps.model !== undefined ? deps.model : getModel(limit);
+  const ml = scoreWithModel(model, inv, others, (S.umbral_modelo ?? SETTINGS_DEFAULTS.umbral_modelo) / 100);
+  if (ml?.anomalous) {
+    add('ML_ANOMALIA', `puntaje ${ml.score.toFixed(2)} (umbral ${ml.threshold.toFixed(2)}). Pesó más: ${ml.factors.map((f) => `${f.text} (${Math.round(f.share * 100)} %)`).join('; ')}`,
+      { score: ml.score, factors: ml.factors });
+  }
+  if (deps.collectMl) deps.collectMl(ml);
   return out;
 }
 
@@ -177,6 +193,7 @@ export function scoreInvoice(inv, S = getSettings(), W = weightMap()) {
 
 export function rescoreAll() {
   const S = getSettings(); const W = weightMap();
+  getModel(S.limite_aprobacion, { force: true }); // reentrena con los datos y parámetros vigentes
   tx(() => { for (const inv of all('SELECT * FROM ap_invoices')) scoreInvoice(inv, S, W); });
 }
 
@@ -228,19 +245,35 @@ function loadInvoice(id) {
   return inv;
 }
 
+/**
+ * Controles previos a una aprobación (sin tocar la base). Devuelve null si se puede aprobar o
+ * { code, message, segregation } con el motivo del bloqueo. Lo usan la aprobación real y el banco de pruebas.
+ */
+export function approvalPrecheck(inv, actor, note = '') {
+  if (inv.created_by != null && inv.created_by === actor.id) return { code: 'SEGREGACION_FUNCIONES', segregation: true, message: 'No puedes aprobar una factura que tú mismo registraste' };
+  if (inv.approved_1_by != null && inv.approved_1_by === actor.id) return { code: 'SEGREGACION_FUNCIONES', segregation: true, message: 'El segundo nivel debe aprobarlo una persona distinta al primero' };
+  if (inv.risk_level === 'alto' && String(note).trim().length < 10) return { code: 'VALIDACION', message: 'Las facturas de riesgo alto requieren justificación (mínimo 10 caracteres)' };
+  return null;
+}
+
 /** Primera o segunda aprobación. El permiso ya fue verificado por la ruta. */
 export function approveInvoice(id, actor, { note = '', ip, device }) {
+  // Los bloqueos por segregación se registran FUERA de la transacción: si se registraran dentro,
+  // el rechazo (throw) desharía también el registro y el intento no quedaría en la bitácora.
+  const pre = loadInvoice(id);
+  if (OPEN.some((s) => pre.status === s.replace(/'/g, '')) && !pre.needs_human_review) {
+    const block = approvalPrecheck(pre, actor, note);
+    if (block?.segregation) {
+      logEvent({ user: actor, action: 'SEGREGACION_BLOQUEADA', entity: 'factura_cxp', entityId: id, detail: `${pre.invoice_number || 's/n'}: ${block.message}`, ip, device });
+      throw new HttpError(403, block.code, block.message);
+    }
+  }
   return tx(() => {
     const inv = loadInvoice(id);
     if (!OPEN.some((s) => inv.status === s.replace(/'/g, ''))) throw new HttpError(409, 'ESTADO_INVALIDO', `La factura está ${inv.status}`);
     if (inv.needs_human_review) throw new HttpError(409, 'REVISION_PENDIENTE', 'Corrige los datos y confirma la revisión antes de aprobar');
-    const segregation = (msg) => {
-      logEvent({ user: actor, action: 'SEGREGACION_BLOQUEADA', entity: 'factura_cxp', entityId: id, detail: msg, ip, device });
-      throw new HttpError(403, 'SEGREGACION_FUNCIONES', msg);
-    };
-    if (inv.created_by === actor.id) segregation('No puedes aprobar una factura que tú mismo registraste');
-    if (inv.approved_1_by === actor.id) segregation('El segundo nivel debe aprobarlo una persona distinta al primero');
-    if (inv.risk_level === 'alto' && String(note).trim().length < 10) throw new HttpError(422, 'VALIDACION', 'Las facturas de riesgo alto requieren justificación (mínimo 10 caracteres)');
+    const block = approvalPrecheck(inv, actor, note);
+    if (block) throw new HttpError(block.segregation ? 403 : 422, block.code, block.message);
     const now = new Date().toISOString();
     const level = inv.approved_1_by ? 2 : 1;
     if (level === 1) {
@@ -267,6 +300,12 @@ export function rejectInvoice(id, actor, { reason, ip, device }) {
   });
 }
 
+/** Registro de modificaciones: cada campo corregido a mano, con su valor anterior y el nuevo. */
+export function manualChanges(inv, input) {
+  return Object.keys(input).filter((k) => EDITABLE.includes(k) && String(inv[k] ?? '') !== String(input[k]))
+    .map((k) => ({ field: `Corrección manual · ${k}`, from: String(inv[k] ?? ''), to: String(input[k]) }));
+}
+
 const EDITABLE = ['invoice_number', 'issue_date', 'vendor_name', 'vendor_tax_id', 'currency', 'subtotal', 'tax', 'total', 'category', 'bank_account', 'description'];
 
 /** Corrección manual: vuelve a limpiar los datos, recalcula riesgo y registra cada cambio. */
@@ -286,7 +325,7 @@ export function reviewInvoice(id, input, actor, { ip, device }) {
     const total_crc = Math.round((rec.total ?? 0) * fx * 100) / 100;
     const vendor = rec.tax_id ? get('SELECT * FROM ap_vendors WHERE tax_id=?', rec.tax_id) : null;
     const prevLog = inv.cleaning_log ? JSON.parse(inv.cleaning_log) : [];
-    const manual = Object.keys(input).filter((k) => EDITABLE.includes(k)).map((k) => ({ field: `Corrección manual · ${k}`, from: String(inv[k === 'vendor_tax_id' ? 'vendor_tax_id' : k] ?? ''), to: String(input[k]) }));
+    const manual = manualChanges(inv, input);
     const hasCritical = issues.some((i) => i.critical);
     const confirmed = input.confirm === true;
     if (confirmed && hasCritical) throw new HttpError(409, 'DATOS_INCOMPLETOS', 'Faltan datos mínimos: no se puede confirmar la revisión');
@@ -324,13 +363,16 @@ export function getInvoice(id) {
   const creator = inv.created_by ? get('SELECT name,role FROM users WHERE id=?', inv.created_by) : null;
   const approvers = [inv.approved_1_by, inv.approved_2_by].filter(Boolean).map((uid) => get('SELECT id,name,role FROM users WHERE id=?', uid));
   const audit = all("SELECT ts,user_name,action,detail FROM audit_log WHERE entity = 'factura_cxp' AND entity_id = ? ORDER BY id DESC LIMIT 20", String(id));
+  const S = getSettings();
+  let ml = null;
+  evaluateInvoice(inv, S, weightMap(), { collectMl: (r) => { ml = r; } });
   return {
-    ...inv,
+    ...inv, ml,
     findings: JSON.parse(inv.findings || '[]'),
     cleaning_log: JSON.parse(inv.cleaning_log || '[]'),
     quality_issues: JSON.parse(inv.quality_issues || '[]'),
     vendor, creator, approvers, audit,
-    settings: getSettings(),
+    settings: S,
     approval_perm_needed: OPEN.some((s) => inv.status === s.replace(/'/g, '')) ? nextApprovalPerm(inv) : null,
   };
 }

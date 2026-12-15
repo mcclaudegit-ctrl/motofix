@@ -252,3 +252,29 @@ td.mono { white-space: nowrap; }
   .content .card, .content .card-b { min-width: 0; }
   .kpi .value { font-size: 28px; }
 }
+
+/* Auditoría continua: catálogo, modelo de IA y banco de pruebas */
+.dense-table th { padding: 10px 14px; } .dense-table td { padding: 10px 14px; font-size: 13.5px; vertical-align: top; }
+.small { font-size: 12px; }
+.matrix .detail-row td { background: var(--hover); font-size: 13px; line-height: 1.5; }
+.matrix .detail-row:hover { background: var(--hover); }
+tr.hl td { background: #eef4f8; font-weight: 600; }
+.run-meta { font-size: 13px; color: var(--muted); margin: -12px 0 18px; line-height: 1.7; word-break: break-all; }
+.card-note { font-size: 13px; color: var(--ink-2); padding: 4px 20px 6px; margin: 0; }
+.steps { margin: 0 0 12px; padding-left: 20px; font-size: 13.5px; line-height: 1.55; } .steps li { margin-bottom: 7px; }
+.formulas { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.55; } .formulas li { margin-bottom: 7px; }
+ul.plain { margin: 0; padding-left: 16px; font-size: 13px; } ul.plain li { margin-bottom: 3px; }
+.times-card { margin-top: 18px; }
+.mode-switch { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; }
+.mode-switch button { border: 0; background: var(--surface); padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--muted); }
+.mode-switch button.on { background: var(--ink); color: #fff; }
+.timer { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }
+.ml-meter { height: 8px; background: var(--line-2); border-radius: 4px; position: relative; margin: 8px 0 4px; }
+.ml-meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+.ml-meter b { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--ink); }
+@media print {
+  .sidebar, .topbar, .no-print, .nav-backdrop, .toast-wrap { display: none !important; }
+  .app { display: block !important; } .content { padding: 0 !important; max-width: none !important; }
+  .card { break-inside: avoid; border-color: #ccc; } body { background: #fff; }
+  .matrix .detail-row td { background: none; }
+}

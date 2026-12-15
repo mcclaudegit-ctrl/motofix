@@ -3,6 +3,7 @@ import {
   LuLayoutDashboard, LuReceipt, LuWrench, LuUsers, LuFileText, LuPackage, LuTruck, LuCheckCheck, LuScale,
   LuScrollText, LuKeyRound, LuStore, LuBell, LuLogOut, LuMenu, LuX, LuLock, LuShieldAlert, LuTriangleAlert, LuInfo,
   LuWallet, LuMail, LuBuilding2, LuShieldCheck, LuFilePlus, LuUserCheck, LuDatabase, LuFileDown, LuSlidersHorizontal,
+  LuListChecks, LuBrainCircuit, LuFlaskConical,
 } from 'react-icons/lu';
 import { useAuth } from './lib/auth.jsx';
 import { useRouter, Link, matchPath } from './lib/router.jsx';
@@ -23,6 +24,7 @@ import Audit from './pages/Audit.jsx';
 import Access from './pages/Access.jsx';
 import Portal from './pages/Portal.jsx';
 import Activity from './pages/Activity.jsx';
+import { CxpControls, CxpModel, CxpTestBench } from './pages/CxpAudit.jsx';
 import CxpDashboard, { CxpInvoices, CxpNew, CxpDetail, CxpInbox, CxpVendors, CxpImport, CxpReports, CxpSettings } from './pages/Cxp.jsx';
 
 // Tabla de rutas: cada una declara los permisos (any-of) que la habilitan — "guardias de navegación" (PRD 1.2.3).
@@ -37,20 +39,24 @@ const ROUTES = [
   { path: '/cxp/importar', title: 'Importar datos', icon: LuDatabase, perms: ['ap.import'], el: CxpImport, group: 'Cuentas por pagar' },
   { path: '/cxp/reportes', title: 'Reportes', icon: LuFileDown, perms: ['ap.reports'], el: CxpReports, group: 'Cuentas por pagar' },
   { path: '/cxp/configuracion', title: 'Configuración CxP', icon: LuSlidersHorizontal, perms: ['ap.view'], el: CxpSettings, group: 'Cuentas por pagar' },
-  { path: '/facturas', title: 'Facturas', icon: LuReceipt, perms: ['invoices.view'], el: InvoiceList, group: 'Fuentes de datos (taller)' },
-  { path: '/facturas/nueva', title: 'Nueva factura', perms: ['invoices.create'], el: InvoiceNew },
-  { path: '/facturas/:id', title: 'Detalle de factura', perms: ['invoices.view'], el: InvoiceDetail },
-  { path: '/ordenes', title: 'Órdenes de trabajo', icon: LuWrench, perms: ['workorders.view'], el: WorkOrders, group: 'Fuentes de datos (taller)' },
-  { path: '/clientes', title: 'Clientes', icon: LuUsers, perms: ['customers.view'], el: Customers, group: 'Fuentes de datos (taller)' },
-  { path: '/cotizaciones', title: 'Cotizaciones', icon: LuFileText, perms: ['quotes.view'], el: Quotes, group: 'Fuentes de datos (taller)' },
-  { path: '/inventario', title: 'Inventario', icon: LuPackage, perms: ['inventory.view'], el: Inventory, group: 'Fuentes de datos (taller)' },
-  { path: '/compras', title: 'Compras e insumos', icon: LuTruck, perms: ['purchases.view'], el: Purchases, group: 'Finanzas' },
-  { path: '/aprobaciones', title: 'Aprobaciones', icon: LuCheckCheck, perms: ['approvals.request', 'approvals.resolve'], el: Approvals, group: 'Finanzas' },
-  { path: '/contabilidad', title: 'Contabilidad y NIIF 15', icon: LuScale, perms: ['accounting.view'], el: Accounting, group: 'Finanzas' },
-  { path: '/auditor-inteligente', title: 'Auditor Inteligente', icon: LuShieldCheck, perms: ['ai.view'], el: AiEngine, group: 'Control' },
+  { path: '/cxp/controles', title: 'Catálogo de controles', icon: LuListChecks, perms: ['ap.view'], el: CxpControls, group: 'Auditoría continua' },
+  { path: '/cxp/modelo-ia', title: 'Modelo de IA', icon: LuBrainCircuit, perms: ['ap.view'], el: CxpModel, group: 'Auditoría continua' },
+  { path: '/cxp/banco-pruebas', title: 'Banco de pruebas', icon: LuFlaskConical, perms: ['ap.view'], el: CxpTestBench, group: 'Auditoría continua' },
+  { path: '/auditor-inteligente', title: 'Auditor Inteligente (ventas)', icon: LuShieldCheck, perms: ['ai.view'], el: AiEngine, group: 'Control' },
   { path: '/actividad', title: 'Actividad del equipo', icon: LuUserCheck, perms: ['activity.view'], el: Activity, group: 'Control' },
   { path: '/auditoria', title: 'Bitácora de auditoría', icon: LuScrollText, perms: ['audit.view'], el: Audit, group: 'Control' },
   { path: '/accesos', title: 'Control de accesos', icon: LuKeyRound, perms: ['users.manage', 'permissions.manage'], el: Access, group: 'Control' },
+  // Módulos de apoyo: alimentan de datos a la auditoría, pero no son el objeto de la investigación.
+  { path: '/facturas', title: 'Facturas', icon: LuReceipt, perms: ['invoices.view'], el: InvoiceList, group: 'Módulos de apoyo (taller)' },
+  { path: '/facturas/nueva', title: 'Nueva factura', perms: ['invoices.create'], el: InvoiceNew },
+  { path: '/facturas/:id', title: 'Detalle de factura', perms: ['invoices.view'], el: InvoiceDetail },
+  { path: '/ordenes', title: 'Órdenes de trabajo', icon: LuWrench, perms: ['workorders.view'], el: WorkOrders, group: 'Módulos de apoyo (taller)' },
+  { path: '/clientes', title: 'Clientes', icon: LuUsers, perms: ['customers.view'], el: Customers, group: 'Módulos de apoyo (taller)' },
+  { path: '/cotizaciones', title: 'Cotizaciones', icon: LuFileText, perms: ['quotes.view'], el: Quotes, group: 'Módulos de apoyo (taller)' },
+  { path: '/inventario', title: 'Inventario', icon: LuPackage, perms: ['inventory.view'], el: Inventory, group: 'Módulos de apoyo (taller)' },
+  { path: '/compras', title: 'Compras e insumos', icon: LuTruck, perms: ['purchases.view'], el: Purchases, group: 'Módulos de apoyo (taller)' },
+  { path: '/aprobaciones', title: 'Aprobaciones', icon: LuCheckCheck, perms: ['approvals.request', 'approvals.resolve'], el: Approvals, group: 'Módulos de apoyo (taller)' },
+  { path: '/contabilidad', title: 'Contabilidad y NIIF 15', icon: LuScale, perms: ['accounting.view'], el: Accounting, group: 'Módulos de apoyo (taller)' },
   { path: '/portal', title: 'Portal de proveedores', icon: LuStore, perms: ['supplier.portal'], el: Portal, group: 'Proveedores' },
 ];
 

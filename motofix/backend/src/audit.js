@@ -33,8 +33,12 @@ export function logEvent({ user = null, action, entity = null, entityId = null, 
 
 /** Recalcula toda la cadena y reporta el primer registro alterado, si lo hay. */
 export function verifyChain() {
-  const rows = all('SELECT * FROM audit_log ORDER BY id ASC');
-  let prev = GENESIS;
+  return verifyRows(all('SELECT * FROM audit_log ORDER BY id ASC'));
+}
+
+/** Verifica una secuencia de registros (en orden). Si no empieza en el primero, toma su prev_hash como punto de partida. */
+export function verifyRows(rows, start = rows[0]?.id === 1 || !rows.length ? GENESIS : rows[0].prev_hash) {
+  let prev = start;
   for (const r of rows) {
     if (r.prev_hash !== prev || hashOf(r) !== r.hash) return { ok: false, count: rows.length, brokenAt: r.id };
     prev = r.hash;
